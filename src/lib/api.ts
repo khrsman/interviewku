@@ -1,8 +1,10 @@
 import axios from 'axios'
 import { supabase } from './supabase'
 
+export const API_BASE_URL = '/api'
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: API_BASE_URL,
 })
 
 api.interceptors.request.use(async (config) => {
