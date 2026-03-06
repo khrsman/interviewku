@@ -156,3 +156,21 @@ $$;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+
+-- ─────────────────────────────────────────────
+-- 6. Grant table permissions to Supabase roles
+-- ─────────────────────────────────────────────
+grant usage on schema public to anon, authenticated, service_role;
+
+grant all on all tables    in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+
+grant all on all tables    in schema public to authenticated;
+grant all on all sequences in schema public to authenticated;
+
+-- Default privileges for future tables
+alter default privileges in schema public
+  grant all on tables    to service_role, authenticated;
+alter default privileges in schema public
+  grant all on sequences to service_role, authenticated;
