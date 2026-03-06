@@ -1,129 +1,169 @@
 import OpenAI from 'openai'
-import fs from 'fs'
+import { Readable } from 'stream'
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-})
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 
-export interface InterviewMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: string
+const LANG = {
+  id: 'Bahasa Indonesia',
+  en: 'English',
 }
 
-export interface StartSessionOptions {
+// ─── generateQuestions ────────────────────────────────────────────────────────
+
+export async function generateQuestions(params: {
   jobRole: string
-  experienceLevel: 'junior' | 'mid' | 'senior'
-  focusArea?: string
-}
+  category: 'behavioral' | 'technical'
+  language: 'id' | 'en'
+  count: number
+}): Promise<string[]> {
+  const { jobRole, category, language, count } = params
+  const lang = LANG[language]
 
-export async function generateFirstQuestion(
-  options: StartSessionOptions
-): Promise<string> {
-  const systemPrompt = buildSystemPrompt(options)
-
-  const response = await openai.chat.completions.create({
-    model: 'gpt-4o-mini',
-    messages: [
-      { role: 'system', content: systemPrompt },
-      {
-        role: 'user',
-        content: 'Please start the interview with your first question.',
-      },
-    ],
-    temperature: 0.7,
-    max_tokens: 300,
-  })
-
-  return response.choices[0].message.content ?? 'Tell me about yourself.'
-}
-
-export async function generateNextQuestion(
-  options: StartSessionOptions,
-  history: InterviewMessage[],
-  userAnswer: string
-): Promise<{ feedback: string; nextQuestion: string; isComplete: boolean }> {
-  const systemPrompt = buildSystemPrompt(options)
-
-  const messages: InterviewMessage[] = [
-    { role: 'system', content: systemPrompt },
-    ...history,
-    { role: 'user', content: userAnswer },
-  ]
+  const prompt = `You are an expert interviewer.
+Generate exactly ${count} ${category} interview questions for a ${jobRole} position.
+Respond in ${lang}.
+Return ONLY a JSON array of strings, no explanation.
+Example: ["Question 1", "Question 2"]`
 
   const response = await openai.chat.completions.create({
     model: 'gpt-4o-mini',
-    messages,
-    temperature: 0.7,
-    max_tokens: 600,
+    messages: [{ role: 'user', content: prompt }],
+    temperature: 0.8,
+    response_format: { type: 'json_object' },
   })
 
-  const content = response.choices[0].message.content ?? ''
+  const content = response.choices[0].message.content ?? '{}'
+  const parsed = JSON.parse(content) as { questions?: string[] } | string[]
 
-  // Check if interview should conclude (after ~5 exchanges)
-  const userTurns = history.filter((m) => m.role === 'user').length
-  const isComplete = userTurns >= 4
+  // Handle both {"questions": [...]} and [...] responses
+  const questions = Array.isArray(parsed) ? parsed : (parsed.questions ?? [])
 
-  if (isComplete) {
-    return { feedback: content, nextQuestion: '', isComplete: true }
+  if (!Array.isArray(questions) || questions.length === 0) {
+    throw new Error('Failed to parse questions from OpenAI response')
   }
 
-  // Split feedback from next question using a simple delimiter
-  const parts = content.split(/\n\n(?=Question:|Next question:|Q:)/i)
-  const feedback = parts[0]?.trim() ?? content
-  const nextQuestion = parts[1]?.replace(/^(Question:|Next question:|Q:)\s*/i, '').trim() ?? ''
-
-  return { feedback, nextQuestion, isComplete: false }
+  return questions.slice(0, count)
 }
 
-export async function generateFinalReport(
-  options: StartSessionOptions,
-  history: InterviewMessage[]
-): Promise<string> {
-  const systemPrompt = buildSystemPrompt(options)
+// ─── generateFeedback ─────────────────────────────────────────────────────────
+
+export interface FeedbackResult {
+  score: number
+  strengths: string[]
+  improvements: string[]
+  sampleAnswer: string
+}
+
+export async function generateFeedback(params: {
+  question: string
+  answer: string
+  jobRole: string
+  language: 'id' | 'en'
+}): Promise<FeedbackResult> {
+  const { question, answer, jobRole, language } = params
+  const lang = LANG[language]
+
+  const prompt = `You are an expert interview coach evaluating a candidate for a ${jobRole} position.
+Respond in ${lang}.
+
+Question: ${question}
+Candidate's Answer: ${answer}
+
+Evaluate the answer and return a JSON object with:
+- "score": integer 0-100
+- "strengths": array of 1-3 strength strings
+- "improvements": array of 1-3 improvement strings
+- "sampleAnswer": a concise ideal answer string
+
+Return ONLY valid JSON, no extra text.`
 
   const response = await openai.chat.completions.create({
     model: 'gpt-4o-mini',
-    messages: [
-      { role: 'system', content: systemPrompt },
-      ...history,
-      {
-        role: 'user',
-        content:
-          'Please provide a comprehensive final evaluation of this interview. Include: overall score (0-100), strengths, areas for improvement, and specific recommendations.',
-      },
-    ],
-    temperature: 0.5,
-    max_tokens: 800,
+    messages: [{ role: 'user', content: prompt }],
+    temperature: 0.4,
+    max_tokens: 500,
+    response_format: { type: 'json_object' },
   })
 
-  return response.choices[0].message.content ?? 'Interview complete.'
+  const content = response.choices[0].message.content ?? '{}'
+  const result = JSON.parse(content) as {
+    score?: number
+    strengths?: string[]
+    improvements?: string[]
+    sampleAnswer?: string
+  }
+
+  return {
+    score: typeof result.score === 'number' ? Math.min(100, Math.max(0, result.score)) : 50,
+    strengths: Array.isArray(result.strengths) ? result.strengths : [],
+    improvements: Array.isArray(result.improvements) ? result.improvements : [],
+    sampleAnswer: result.sampleAnswer ?? '',
+  }
 }
 
-export async function transcribeAudio(audioFilePath: string): Promise<string> {
-  const audioStream = fs.createReadStream(audioFilePath)
+// ─── generateSummary ──────────────────────────────────────────────────────────
+
+export interface SummaryResult {
+  overallScore: number
+  summary: string
+}
+
+export async function generateSummary(params: {
+  jobRole: string
+  answers: { question: string; answer: string; score: number | null }[]
+  language: 'id' | 'en'
+}): Promise<SummaryResult> {
+  const { jobRole, answers, language } = params
+  const lang = LANG[language]
+
+  const answersText = answers
+    .map((a, i) => `Q${i + 1}: ${a.question}\nA: ${a.answer}\nScore: ${a.score ?? 'N/A'}`)
+    .join('\n\n')
+
+  const prompt = `You are an expert interview coach.
+Respond in ${lang}.
+
+A candidate just completed an interview for a ${jobRole} position.
+Here are their questions, answers, and individual scores:
+
+${answersText}
+
+Provide a JSON object with:
+- "overallScore": integer 0-100 (weighted average assessment)
+- "summary": 2-4 sentence overall performance summary
+
+Return ONLY valid JSON, no extra text.`
+
+  const response = await openai.chat.completions.create({
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: prompt }],
+    temperature: 0.3,
+    max_tokens: 400,
+    response_format: { type: 'json_object' },
+  })
+
+  const content = response.choices[0].message.content ?? '{}'
+  const result = JSON.parse(content) as { overallScore?: number; summary?: string }
+
+  return {
+    overallScore: typeof result.overallScore === 'number'
+      ? Math.min(100, Math.max(0, result.overallScore))
+      : 50,
+    summary: result.summary ?? '',
+  }
+}
+
+// ─── transcribeAudio ──────────────────────────────────────────────────────────
+
+export async function transcribeAudio(audioBuffer: Buffer): Promise<string> {
+  // Convert Buffer to a File-like object that OpenAI SDK accepts
+  const readable = Readable.from(audioBuffer) as NodeJS.ReadableStream & { name: string }
+  readable.name = 'audio.webm'
 
   const transcription = await openai.audio.transcriptions.create({
-    file: audioStream,
+    file: readable as Parameters<typeof openai.audio.transcriptions.create>[0]['file'],
     model: 'whisper-1',
-    language: 'en',
   })
 
   return transcription.text
-}
-
-function buildSystemPrompt(options: StartSessionOptions): string {
-  return `You are an expert technical interviewer conducting a job interview for a ${options.experienceLevel}-level ${options.jobRole} position.
-${options.focusArea ? `Focus area: ${options.focusArea}.` : ''}
-
-Your responsibilities:
-- Ask relevant, progressively challenging questions appropriate for a ${options.experienceLevel} level
-- Provide brief, constructive feedback after each answer before asking the next question
-- Keep responses concise and professional
-- Format your response as: [Brief feedback on previous answer]\n\n[Next question]
-- For the first question, skip the feedback part
-
-Interview guidelines:
-- Start with a warm-up question, then progress to technical and behavioral questions
-- Adapt follow-up questions based on candidate responses
-- Maintain a professional but encouraging tone`
 }

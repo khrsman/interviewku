@@ -1,8 +1,8 @@
-import { Request, Response, NextFunction } from 'express'
-import { createClient } from '@supabase/supabase-js'
+import type { Request, Response, NextFunction } from 'express'
+import { supabaseAdmin } from '../lib/supabase'
 
 export interface AuthRequest extends Request {
-  userId?: string
+  user?: { id: string }
 }
 
 export async function requireAuth(
@@ -19,23 +19,13 @@ export async function requireAuth(
 
   const token = authHeader.split(' ')[1]
 
-  const supabaseUrl = process.env.SUPABASE_URL
-  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    res.status(500).json({ error: 'Server configuration error' })
-    return
-  }
-
-  const supabase = createClient(supabaseUrl, supabaseAnonKey)
-
-  const { data, error } = await supabase.auth.getUser(token)
+  const { data, error } = await supabaseAdmin.auth.getUser(token)
 
   if (error || !data.user) {
     res.status(401).json({ error: 'Invalid or expired token' })
     return
   }
 
-  req.userId = data.user.id
+  req.user = { id: data.user.id }
   next()
 }
