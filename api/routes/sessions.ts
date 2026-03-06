@@ -37,6 +37,8 @@ router.post('/start', async (req: AuthRequest, res: Response): Promise<void> => 
   try {
     const questions = await generateQuestions({ jobRole, category, language, count })
 
+    console.log("Generated questions:", questions) // Debug log for generated questions
+    
     // Create session
     const { data: session, error: sessionErr } = await supabaseAdmin
       .from('interview_sessions')
@@ -51,6 +53,8 @@ router.post('/start', async (req: AuthRequest, res: Response): Promise<void> => 
       .single()
 
     if (sessionErr || !session) {
+      console.log("Failed to create session:", sessionErr) // Debug log for session creation error;
+      
       res.status(500).json({ error: 'Failed to create session' })
       return
     }
