@@ -30,12 +30,8 @@ export function useAuth(): AuthState {
   return state
 }
 
-export async function signInWithEmail(email: string, password: string) {
-  return supabase.auth.signInWithPassword({ email, password })
-}
-
-export async function signUpWithEmail(email: string, password: string) {
-  return supabase.auth.signUp({ email, password })
+export async function signInWithOtp(email: string) {
+  return supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })
 }
 
 export async function signOut() {
